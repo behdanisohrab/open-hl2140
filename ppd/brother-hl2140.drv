@@ -1,0 +1,50 @@
+// CUPS Driver Information File for Brother HL-2140 series
+#include <font.defs>
+#include <media.defs>
+
+Manufacturer "Brother"
+ModelName "Brother HL-2140 series"
+Version "1.0"
+Filter application/vnd.cups-raster 100 rastertohl2140
+Filter image/pwg-raster 100 rastertohl2140
+
+{
+    DriverType custom
+    ModelNumber 2140
+    Throughput 22
+
+    // Color Model
+    ColorModel Gray/Grayscale w chunky 1
+
+    // Resolutions
+    Resolution k 1 0 0 0 "300dpi/300 DPI"
+    *Resolution k 1 0 0 0 "600dpi/600 DPI"
+    Resolution k 1 0 0 0 "1200dpi/HQ 1200"
+
+    // Media Types
+    Group "General/General"
+        Option "MediaType/Media Type" PickOne AnySetup 10
+            *Choice "Regular/Plain Paper" ""
+            Choice "Thin/Thin Paper" ""
+            Choice "Thick/Thick Paper" ""
+            Choice "Thicker/Thicker Paper" ""
+            Choice "Bond/Bond Paper" ""
+            Choice "Transparency/Transparencies" ""
+            Choice "Envelope/Envelopes" ""
+            Choice "Recycled/Recycled Paper" ""
+
+        Option "TonerSave/Toner Save Mode" PickOne AnySetup 20
+            *Choice "False/Off" ""
+            Choice "True/On" ""
+
+    // Media sizes
+    *MediaSize A4
+    MediaSize Letter
+    MediaSize Legal
+    MediaSize Executive
+    MediaSize A5
+    MediaSize A6
+    MediaSize Env10
+    MediaSize EnvDL
+    MediaSize EnvC5
+}
