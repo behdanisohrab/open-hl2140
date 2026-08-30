@@ -25,11 +25,11 @@ target_link_libraries(hl2140 ${LIBUSB_LIBRARIES})
 
 # Diagnostic CLI Tool
 add_executable(hl2140-tool src/main_tool.c)
-target_link_libraries(hl2140-tool hl2140 ${LIBUSB_LIBRARIES})
+target_link_libraries(hl2140-tool hl2140 ${LIBUSB_LIBRARIES} m)
 
 # Modern CUPS Filter (PWG Raster -> HL-2140 HBP Stream)
 add_executable(rastertohl2140 src/rastertohl2140.c)
-target_link_libraries(rastertohl2140 hl2140 ${CUPS_LIBRARIES})
+target_link_libraries(rastertohl2140 hl2140 ${CUPS_LIBRARIES} m)
 
 # Enable Testing
 enable_testing()

@@ -4,19 +4,53 @@
 #include <string.h>
 #include <unistd.h>
 #include <fcntl.h>
+#include <math.h>
 #include <cups/cups.h>
 #include <cups/raster.h>
 #include "hl2140_protocol.h"
 #include "hl2140_encoder.h"
 
+typedef enum {
+    DITHER_SMOOTH_FS = 0,   /* Serpentine Floyd-Steinberg with Laser Gamma Compensation */
+    DITHER_CLUSTERED = 1,   /* Clustered-dot halftone screen */
+    DITHER_THRESHOLD = 2    /* Direct threshold for high-contrast line art */
+} hl2140_dither_mode_t;
+
+/* Clustered Halftone Screen Matrix 8x8 (Optimized for electrophotographic laser engines) */
+static const uint8_t CLUSTER_MATRIX[8][8] = {
+    { 24, 10, 12, 26, 35, 47, 49, 33 },
+    {  8,  2,  0, 14, 51, 61, 63, 45 },
+    {  6,  4, 16, 22, 53, 59, 57, 43 },
+    { 20, 18, 28, 30, 39, 41, 37, 31 },
+    { 34, 46, 48, 32, 25, 11, 13, 27 },
+    { 50, 60, 62, 44,  9,  3,  1, 15 },
+    { 52, 58, 56, 42,  7,  5, 17, 23 },
+    { 38, 40, 36, 29, 21, 19, 28, 31 }
+};
+
+static uint8_t s_gamma_lut[256];
+static bool s_gamma_init = false;
+
+static void init_gamma_lut(float gamma_val) {
+    for (int i = 0; i < 256; ++i) {
+        float normalized = (float)i / 255.0f;
+        float corrected = powf(normalized, gamma_val);
+        int val = (int)(corrected * 255.0f + 0.5f);
+        if (val < 0) val = 0;
+        if (val > 255) val = 255;
+        s_gamma_lut[i] = (uint8_t)val;
+    }
+    s_gamma_init = true;
+}
+
 /*
- * Floyd-Steinberg error diffusion halftoning.
- * Input: density_in array where 0 = Pure White (0% toner), 255 = Pure Black (100% toner).
- * Output: mono_out bit-packed array where bit 1 = Deposit Toner, bit 0 = No Toner.
+ * Serpentine Floyd-Steinberg error diffusion halftoning with laser dot-gain compensation.
+ * Alternates left-to-right on even lines and right-to-left on odd lines to eliminate worm artifacts.
  */
-static void dither_density_line_floyd_steinberg(
+static void dither_density_serpentine_fs(
     const uint8_t *density_in,
     uint32_t width,
+    uint32_t y,
     int32_t *err_curr,
     int32_t *err_next,
     uint8_t *mono_out
@@ -25,34 +59,81 @@ static void dither_density_line_floyd_steinberg(
     memset(mono_out, 0, bytes_per_line);
     memset(err_next, 0, (width + 2) * sizeof(int32_t));
 
-    for (uint32_t x = 0; x < width; ++x) {
-        int32_t val = (int32_t)density_in[x] + err_curr[x + 1];
+    if ((y & 1) == 0) {
+        /* Even line: Left-to-Right */
+        for (uint32_t x = 0; x < width; ++x) {
+            uint8_t corrected_density = s_gamma_lut[density_in[x]];
+            int32_t val = (int32_t)corrected_density + err_curr[x + 1];
 
-        uint8_t bit;
-        int32_t error;
+            uint8_t bit;
+            int32_t error;
 
-        if (val >= 128) {
-            bit = 1; /* Deposit black toner */
-            error = val - 255;
-        } else {
-            bit = 0; /* Pure white paper */
-            error = val - 0;
+            if (val >= 128) {
+                bit = 1;
+                error = val - 255;
+            } else {
+                bit = 0;
+                error = val - 0;
+            }
+
+            if (bit) {
+                mono_out[x / 8] |= (uint8_t)(1 << (7 - (x % 8)));
+            }
+
+            err_curr[x + 2] += (error * 7) / 16;
+            err_next[x]     += (error * 3) / 16;
+            err_next[x + 1] += (error * 5) / 16;
+            err_next[x + 2] += (error * 1) / 16;
         }
+    } else {
+        /* Odd line: Right-to-Left (Serpentine) */
+        for (int32_t x = (int32_t)width - 1; x >= 0; --x) {
+            uint8_t corrected_density = s_gamma_lut[density_in[x]];
+            int32_t val = (int32_t)corrected_density + err_curr[x + 1];
 
-        if (bit) {
+            uint8_t bit;
+            int32_t error;
+
+            if (val >= 128) {
+                bit = 1;
+                error = val - 255;
+            } else {
+                bit = 0;
+                error = val - 0;
+            }
+
+            if (bit) {
+                mono_out[x / 8] |= (uint8_t)(1 << (7 - (x % 8)));
+            }
+
+            err_curr[x]     += (error * 7) / 16;
+            err_next[x + 2] += (error * 3) / 16;
+            err_next[x + 1] += (error * 5) / 16;
+            err_next[x]     += (error * 1) / 16;
+        }
+    }
+}
+
+/*
+ * Clustered-dot halftone screening (traditional laser halftone screen).
+ */
+static void dither_density_clustered(
+    const uint8_t *density_in,
+    uint32_t width,
+    uint32_t y,
+    uint8_t *mono_out
+) {
+    uint32_t bytes_per_line = (width + 7) / 8;
+    memset(mono_out, 0, bytes_per_line);
+    uint32_t matrix_y = y % 8;
+
+    for (uint32_t x = 0; x < width; ++x) {
+        uint8_t corrected_density = s_gamma_lut[density_in[x]];
+        uint8_t threshold = (uint8_t)((CLUSTER_MATRIX[matrix_y][x % 8] * 255) / 64);
+
+        if (corrected_density > threshold) {
             mono_out[x / 8] |= (uint8_t)(1 << (7 - (x % 8)));
         }
-
-        /* Floyd-Steinberg error distribution:
-         * (x+1, y)   += 7/16
-         * (x-1, y+1) += 3/16
-         * (x,   y+1) += 5/16
-         * (x+1, y+1) += 1/16
-         */
-        err_curr[x + 2] += (error * 7) / 16;
-        err_next[x]     += (error * 3) / 16;
-        err_next[x + 1] += (error * 5) / 16;
-        err_next[x + 2] += (error * 1) / 16;
     }
 }
 
@@ -63,9 +144,23 @@ static int process_raster_fd(int raster_fd, const char *title, int copies, const
         return 1;
     }
 
+    if (!s_gamma_init) {
+        init_gamma_lut(1.65f); /* Standard electrophotographic dot-gain curve */
+    }
+
     int num_options = 0;
     cups_option_t *options = NULL;
     num_options = cupsParseOptions(options_str, num_options, &options);
+
+    hl2140_dither_mode_t dither_mode = DITHER_SMOOTH_FS;
+    const char *opt_dither = cupsGetOption("Dither", num_options, options);
+    if (opt_dither) {
+        if (strcasecmp(opt_dither, "Clustered") == 0 || strcasecmp(opt_dither, "Screen") == 0) {
+            dither_mode = DITHER_CLUSTERED;
+        } else if (strcasecmp(opt_dither, "Threshold") == 0 || strcasecmp(opt_dither, "Fast") == 0) {
+            dither_mode = DITHER_THRESHOLD;
+        }
+    }
 
     hl2140_econo_mode_t econo = HL2140_ECONO_OFF;
     const char *toner_save = cupsGetOption("TonerSave", num_options, options);
@@ -148,11 +243,6 @@ static int process_raster_fd(int raster_fd, const char *title, int copies, const
             }
 
             if (header.cupsBitsPerPixel == 8) {
-                /*
-                 * In CUPS:
-                 * CUPS_CSPACE_W (0), CUPS_CSPACE_SW (18): 0=Black, 255=White. Density = 255 - gray.
-                 * CUPS_CSPACE_K (3), DeviceK: 0=White, 255=Black. Density = gray.
-                 */
                 if (header.cupsColorSpace == CUPS_CSPACE_K) {
                     memcpy(density_line, raw_line_in, width);
                 } else {
@@ -161,12 +251,22 @@ static int process_raster_fd(int raster_fd, const char *title, int copies, const
                     }
                 }
 
-                dither_density_line_floyd_steinberg(density_line, width, err_curr, err_next, mono_line);
-                int32_t *tmp = err_curr;
-                err_curr = err_next;
-                err_next = tmp;
+                if (dither_mode == DITHER_CLUSTERED) {
+                    dither_density_clustered(density_line, width, y, mono_line);
+                } else if (dither_mode == DITHER_THRESHOLD) {
+                    memset(mono_line, 0, mono_bytes_per_line);
+                    for (uint32_t x = 0; x < width; ++x) {
+                        if (density_line[x] >= 128) {
+                            mono_line[x / 8] |= (uint8_t)(1 << (7 - (x % 8)));
+                        }
+                    }
+                } else {
+                    dither_density_serpentine_fs(density_line, width, y, err_curr, err_next, mono_line);
+                    int32_t *tmp = err_curr;
+                    err_curr = err_next;
+                    err_next = tmp;
+                }
             } else if (header.cupsBitsPerPixel == 24) {
-                /* RGB continuous color: 0,0,0=Black, 255,255,255=White */
                 for (uint32_t x = 0; x < width; ++x) {
                     uint32_t r = raw_line_in[x * 3 + 0];
                     uint32_t g = raw_line_in[x * 3 + 1];
@@ -175,19 +275,27 @@ static int process_raster_fd(int raster_fd, const char *title, int copies, const
                     density_line[x] = (uint8_t)(255 - luma);
                 }
 
-                dither_density_line_floyd_steinberg(density_line, width, err_curr, err_next, mono_line);
-                int32_t *tmp = err_curr;
-                err_curr = err_next;
-                err_next = tmp;
+                if (dither_mode == DITHER_CLUSTERED) {
+                    dither_density_clustered(density_line, width, y, mono_line);
+                } else if (dither_mode == DITHER_THRESHOLD) {
+                    memset(mono_line, 0, mono_bytes_per_line);
+                    for (uint32_t x = 0; x < width; ++x) {
+                        if (density_line[x] >= 128) {
+                            mono_line[x / 8] |= (uint8_t)(1 << (7 - (x % 8)));
+                        }
+                    }
+                } else {
+                    dither_density_serpentine_fs(density_line, width, y, err_curr, err_next, mono_line);
+                    int32_t *tmp = err_curr;
+                    err_curr = err_next;
+                    err_next = tmp;
+                }
             } else if (header.cupsBitsPerPixel == 32) {
-                /* CMYK or RGBA */
                 if (header.cupsColorSpace == CUPS_CSPACE_CMYK) {
-                    /* In CMYK: K is byte 3: 0=White, 255=Black */
                     for (uint32_t x = 0; x < width; ++x) {
                         density_line[x] = raw_line_in[x * 4 + 3];
                     }
                 } else {
-                    /* RGBA: 0=Black, 255=White */
                     for (uint32_t x = 0; x < width; ++x) {
                         uint32_t r = raw_line_in[x * 4 + 0];
                         uint32_t g = raw_line_in[x * 4 + 1];
@@ -197,19 +305,21 @@ static int process_raster_fd(int raster_fd, const char *title, int copies, const
                     }
                 }
 
-                dither_density_line_floyd_steinberg(density_line, width, err_curr, err_next, mono_line);
-                int32_t *tmp = err_curr;
-                err_curr = err_next;
-                err_next = tmp;
+                if (dither_mode == DITHER_CLUSTERED) {
+                    dither_density_clustered(density_line, width, y, mono_line);
+                } else {
+                    dither_density_serpentine_fs(density_line, width, y, err_curr, err_next, mono_line);
+                    int32_t *tmp = err_curr;
+                    err_curr = err_next;
+                    err_next = tmp;
+                }
             } else {
                 /* 1-bit direct raster */
                 if (header.cupsColorSpace == CUPS_CSPACE_W || header.cupsColorSpace == CUPS_CSPACE_SW) {
-                    /* In CUPS 1-bit Gray: 1=White, 0=Black. Invert for Brother (1=Toner) */
                     for (uint32_t i = 0; i < mono_bytes_per_line; ++i) {
                         mono_line[i] = ~raw_line_in[i];
                     }
                 } else {
-                    /* In CUPS 1-bit K: 1=Black, 0=White */
                     memcpy(mono_line, raw_line_in, mono_bytes_per_line);
                 }
             }

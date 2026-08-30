@@ -1,9 +1,9 @@
 *PPD-Adobe: "4.3"
 *% PPD file for Brother HL-2140 series
-*% Full-featured modern CUPS driver with Floyd-Steinberg error diffusion halftoning
+*% Full-featured modern CUPS driver with Serpentine Floyd-Steinberg and Clustered Halftoning
 
 *FormatVersion: "4.3"
-*FileVersion: "2.2"
+*FileVersion: "2.3"
 *LanguageVersion: English
 *LanguageEncoding: ISOLatin1
 *PCFileName: "BH2140.PPD"
@@ -11,7 +11,7 @@
 *Manufacturer: "Brother"
 *ModelName: "Brother HL-2140 series"
 *ShortNickName: "Brother HL-2140"
-*NickName: "Brother HL-2140 series (native CUPS + Floyd-Steinberg)"
+*NickName: "Brother HL-2140 series (native CUPS + Serpentine Dithering)"
 *PSVersion: "(3010.000) 550"
 *LanguageLevel: "3"
 *ColorDevice: False
@@ -24,18 +24,23 @@
 *cupsVersion: 2.4
 *cupsModelNumber: 2140
 *cupsManualCopies: True
-*cupsFilter: "application/pdf 50 rastertohl2140"
-*cupsFilter: "application/vnd.cups-pdf 50 rastertohl2140"
-*cupsFilter: "application/vnd.cups-raster 50 rastertohl2140"
-*cupsFilter: "application/postscript 50 rastertohl2140"
+*cupsFilter: "application/vnd.cups-raster 100 rastertohl2140"
 *cupsLanguages: "en"
 
 *OpenUI *ColorModel/Color Mode: PickOne
 *OrderDependency: 10 AnySetup *ColorModel
 *DefaultColorModel: Gray
-*ColorModel Gray/Grayscale (8-bit Smooth): "<</cupsColorSpace 0 /cupsColorOrder 0 /cupsBitsPerColor 8>>setpagedevice"
+*ColorModel Gray/Grayscale (8-bit Continuous): "<</cupsColorSpace 0 /cupsColorOrder 0 /cupsBitsPerColor 8>>setpagedevice"
 *ColorModel FastMono/Monochrome (1-bit Fast): "<</cupsColorSpace 3 /cupsColorOrder 0 /cupsBitsPerColor 1>>setpagedevice"
 *CloseUI: *ColorModel
+
+*OpenUI *Dither/Dithering & Halftone: PickOne
+*OrderDependency: 12 AnySetup *Dither
+*DefaultDither: Smooth
+*Dither Smooth/Smooth (Serpentine Error Diffusion): ""
+*Dither Clustered/Classic Halftone Screen (Clustered Dots): ""
+*Dither Threshold/Pure Black & White (No Dither): ""
+*CloseUI: *Dither
 
 *OpenUI *PageSize/Media Size: PickOne
 *OrderDependency: 15 AnySetup *PageSize
