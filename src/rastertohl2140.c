@@ -1,8 +1,10 @@
+#define _GNU_SOURCE
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 #include <fcntl.h>
+#include <sys/wait.h>
 #include <cups/cups.h>
 #include <cups/raster.h>
 #include "hl2140_protocol.h"
@@ -30,7 +32,6 @@ static void dither_gray8_line_floyd_steinberg(
         uint8_t bit = 0;
         int32_t error = 0;
 
-        /* In Brother laser printers: 1 bit = Toner / Black, 0 bit = White / No toner */
         if (val < 128) {
             bit = 1;
             error = val - 0;
@@ -56,44 +57,17 @@ static void rgb24_to_gray8(const uint8_t *rgb_in, uint32_t width, uint8_t *gray_
         uint32_t r = rgb_in[x * 3 + 0];
         uint32_t g = rgb_in[x * 3 + 1];
         uint32_t b = rgb_in[x * 3 + 2];
-        /* Standard ITU-R BT.601 luma formula */
         gray_out[x] = (uint8_t)((r * 299 + g * 587 + b * 114) / 1000);
     }
 }
 
-int main(int argc, char *argv[]) {
-    if (argc < 6 || argc > 7) {
-        fprintf(stderr, "Usage: %s <job-id> <user> <title> <copies> <options> [filename]\n", argv[0]);
-        return 1;
-    }
-
-    const char *job_id = argv[1];
-    const char *user = argv[2];
-    const char *title = argv[3];
-    int copies = atoi(argv[4]);
-    const char *options_str = argv[5];
-    const char *filename = (argc == 7) ? argv[6] : NULL;
-
-    (void)job_id;
-    (void)user;
-
-    int fd = 0;
-    if (filename) {
-        fd = open(filename, O_RDONLY);
-        if (fd < 0) {
-            perror("ERROR: Unable to open input raster file");
-            return 1;
-        }
-    }
-
-    cups_raster_t *ras = cupsRasterOpen(fd, CUPS_RASTER_READ);
+static int process_raster_fd(int raster_fd, const char *title, int copies, const char *options_str) {
+    cups_raster_t *ras = cupsRasterOpen(raster_fd, CUPS_RASTER_READ);
     if (!ras) {
-        fprintf(stderr, "ERROR: Unable to read CUPS/PWG raster stream from input.\n");
-        if (filename) close(fd);
+        fprintf(stderr, "ERROR: Unable to open CUPS raster stream.\n");
         return 1;
     }
 
-    /* Parse options */
     int num_options = 0;
     cups_option_t *options = NULL;
     num_options = cupsParseOptions(options_str, num_options, &options);
@@ -178,14 +152,12 @@ int main(int argc, char *argv[]) {
             }
 
             if (header.cupsBitsPerPixel == 8) {
-                /* 8-bit Grayscale: apply Floyd-Steinberg error diffusion */
                 bool invert = (header.cupsColorSpace == CUPS_CSPACE_K);
                 dither_gray8_line_floyd_steinberg(raw_line_in, width, err_curr, err_next, mono_line, invert);
                 int32_t *tmp = err_curr;
                 err_curr = err_next;
                 err_next = tmp;
             } else if (header.cupsBitsPerPixel == 24) {
-                /* 24-bit RGB: convert to gray8 and error diffuse */
                 uint8_t *temp_gray = (uint8_t *)malloc(width);
                 if (temp_gray) {
                     rgb24_to_gray8(raw_line_in, width, temp_gray);
@@ -196,11 +168,9 @@ int main(int argc, char *argv[]) {
                     err_next = tmp;
                 }
             } else {
-                /* 1-bit direct raster */
                 memcpy(mono_line, raw_line_in, mono_bytes_per_line);
             }
 
-            /* Encode line into Brother 1030m block stream */
             size_t enc_len = 0;
             if (y % 64 == 0) {
                 hl2140_block_flush(blk);
@@ -232,7 +202,30 @@ int main(int argc, char *argv[]) {
 
     cupsFreeOptions(num_options, options);
     cupsRasterClose(ras);
-    if (filename) close(fd);
-
     return 0;
+}
+
+int main(int argc, char *argv[]) {
+    if (argc < 6 || argc > 7) {
+        fprintf(stderr, "Usage: %s <job-id> <user> <title> <copies> <options> [filename]\n", argv[0]);
+        return 1;
+    }
+
+    const char *title = argv[3];
+    int copies = atoi(argv[4]);
+    const char *options_str = argv[5];
+    const char *filename = (argc == 7) ? argv[6] : NULL;
+
+    int fd = 0;
+    if (filename) {
+        fd = open(filename, O_RDONLY);
+        if (fd < 0) {
+            perror("ERROR: open raster file failed");
+            return 1;
+        }
+    }
+
+    int ret = process_raster_fd(fd, title, copies, options_str);
+    if (filename) close(fd);
+    return ret;
 }

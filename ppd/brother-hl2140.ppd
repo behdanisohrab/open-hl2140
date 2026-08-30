@@ -3,7 +3,7 @@
 *% Full-featured modern CUPS driver with Floyd-Steinberg error diffusion halftoning
 
 *FormatVersion: "4.3"
-*FileVersion: "2.0"
+*FileVersion: "2.2"
 *LanguageVersion: English
 *LanguageEncoding: ISOLatin1
 *PCFileName: "BH2140.PPD"
@@ -24,7 +24,10 @@
 *cupsVersion: 2.4
 *cupsModelNumber: 2140
 *cupsManualCopies: True
-*cupsFilter: "application/vnd.cups-raster 100 rastertohl2140"
+*cupsFilter: "application/pdf 50 rastertohl2140"
+*cupsFilter: "application/vnd.cups-pdf 50 rastertohl2140"
+*cupsFilter: "application/vnd.cups-raster 50 rastertohl2140"
+*cupsFilter: "application/postscript 50 rastertohl2140"
 *cupsLanguages: "en"
 
 *OpenUI *ColorModel/Color Mode: PickOne

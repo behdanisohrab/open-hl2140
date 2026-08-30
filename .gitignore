@@ -1,0 +1,7 @@
+build/
+*.o
+*.a
+*.prn
+*.ras
+.cache/
+compile_commands.json
